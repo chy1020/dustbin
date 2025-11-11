@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>垃圾桶弹幕</title>
+  <!-- 外部资源 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+  <!-- 官方推荐CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.38.4/dist/supabase-js.umd.js"></script>
+  
+  <!-- Tailwind配置 -->
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            primary: '#3B82F6',
+            paper: '#F5F5DC',
+            trash: '#FFFFFF',
+          }
+        }
+      }
+    }
+  </script>
+  
+  <!-- 样式 -->
+  <style type="text/tailwindcss">
+    @layer utilities {
+      .float-animation { animation: float 3s ease-in-out infinite; }
+      .trash-animation { animation: trash-wobble 0.5s ease-in-out; }
+      .throw-animation { animation: throw 0.8s cubic-bezier(0.34, 1.56, 0.64, 1); }
+      .scroll-animation { animation: scroll linear forwards; }
+    }
+    
+    @keyframes scroll {
+      0% { transform: translateX(100vw); }
+      100% { transform: translateX(calc(-100% - 500px)); }
+    }
+    
+    @keyframes float {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-10px); }
+    }
+    
+    @keyframes trash-wobble {
+      0%, 100% { transform: rotate(0); }
+      25% { transform: rotate(5deg); }
+      75% { transform: rotate(-5deg); }
+    }
+    
+    @keyframes throw {
+      0% { transform: translateY(0) scale(1); opacity: 1; }
+      60% { transform: translateY(-150px) scale(0.7); opacity: 0.8; }
+      100% { transform: translateY(-200px) scale(0.3); opacity: 0; }
+    }
+
+    #bulletContainer {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .scroll-animation {
+      position: absolute;
+      white-space: nowrap;
+      opacity: 0.9;
+      z-index: 1;
+      padding: 2px 10px;
+    }
+
+    #paperClone {
+      z-index: 10 !important;
+      position: fixed !important;
+      pointer-events: none;
+    }
+
+    /* 错误提示样式 */
+    #dbStatus {
+      position: fixed;
+      bottom: 4px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      z-index: 100;
+    }
+    .status-error {
+      background: rgba(255,0,0,0.8);
+    }
+    .status-success {
+      background: rgba(0,255,0,0.8);
+    }
+  </style>
+</head>
+
+<body class="bg-black min-h-screen flex flex-col items-center justify-center p-4 text-white overflow-x-hidden">
+  <!-- 数据库状态提示 -->
+  <div id="dbStatus" class="hidden"></div>
+  
+  <!-- 弹幕容器 -->
+  <div id="bulletContainer"></div>
+  
+  <!-- 管理员操作区 -->
+  <div id="adminControls" class="fixed top-4 right-4 z-20 hidden">
+    <div class="bg-gray-800/90 p-3 rounded-lg shadow-lg">
+      <p class="text-sm mb-2 text-primary" id="loginStatus">未登录</p>
+      <button id="deleteSelectedBtn" class="text-xs bg-orange-500 hover:bg-orange-600 px-2 py-1 rounded mb-1 block w-full transition-colors">
+        删除选中弹幕
+      </button>
+      <button id="clearAllBtn" class="text-xs bg-red-600 hover:bg-red-700 px-2 py-1 rounded mb-1 block w-full transition-colors">
+        一键清空所有弹幕
+      </button>
+      <button id="logoutBtn" class="text-xs bg-gray-500 hover:bg-gray-600 px-2 py-1 rounded block w-full transition-colors">
+        退出登录
+      </button>
+    </div>
+  </div>
+  
+  <!-- 登录按钮 -->
+  <button id="loginBtn" class="fixed top-4 right-4 z-20 bg-primary/80 hover:bg-primary px-3 py-1 rounded text-sm transition-colors">
+    <i class="fa fa-user mr-1"></i>登录
+  </button>
+  
+  <!-- 登录弹窗 -->
+  <div id="loginModal" class="fixed inset-0 bg-black/70 flex items-center justify-center z-50 hidden">
+    <div class="bg-gray-800 p-6 rounded-lg w-64">
+      <h3 class="text-xl mb-4 text-center">管理员登录</h3>
+      <div class="mb-3">
+        <label class="block text-sm mb-1">账号</label>
+        <input type="text" id="loginUsername" class="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-primary">
+      </div>
+      <div class="mb-4">
+        <label class="block text-sm mb-1">密码</label>
+        <input type="password" id="loginPassword" class="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-white focus:outline-none focus:ring-1 focus:ring-primary">
+      </div>
+      <p id="loginError" class="text-red-400 text-xs mb-3 hidden">账号或密码错误</p>
+      <button id="doLoginBtn" class="w-full bg-primary hover:bg-primary/80 py-2 rounded transition-colors">登录</button>
+      <button id="closeLoginBtn" class="w-full mt-2 bg-gray-600 hover:bg-gray-500 py-2 rounded transition-colors">取消</button>
+    </div>
+  </div>
+  
+  <!-- 主容器 -->
+  <div class="relative flex flex-col items-center justify-center z-10">
+    <!-- 垃圾桶 -->
+    <div id="trashCan" class="text-trash text-[8rem] md:text-[12rem] float-animation">
+      <i class="fa fa-trash-o" aria-hidden="true"></i>
+    </div>
+    
+    <!-- 纸张 -->
+    <div id="paper" class="mt-8 bg-paper text-black p-4 rounded-md shadow-lg w-64 cursor-pointer transition-all duration-300 hover:scale-105">
+      <p class="text-center" id="paperText">点击此处输入内容...</p>
+    </div>
+    
+    <!-- 输入框 -->
+    <div id="inputContainer" class="mt-8 hidden">
+      <textarea id="contentInput" class="bg-gray-800 text-white p-4 rounded-md w-64 h-32 focus:outline-none focus:ring-2 focus:ring-primary" placeholder="输入内容..."></textarea>
+      <div class="flex justify-center mt-4 space-x-4">
+        <button id="cancelBtn" class="bg-gray-600 hover:bg-gray-500 px-4 py-2 rounded transition-colors">取消</button>
+        <button id="confirmBtn" class="bg-primary hover:bg-primary/80 px-4 py-2 rounded transition-colors">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      /****************************************************************************
+       * 1. DOM元素
+       ***************************************************************************/
+      const dbStatus = document.getElementById('dbStatus');
+      const paper = document.getElementById('paper');
+      const inputContainer = document.getElementById('inputContainer');
+      const contentInput = document.getElementById('contentInput');
+      const confirmBtn = document.getElementById('confirmBtn');
+      const cancelBtn = document.getElementById('cancelBtn');
+      const loginBtn = document.getElementById('loginBtn');
+      const loginModal = document.getElementById('loginModal');
+      const closeLoginBtn = document.getElementById('closeLoginBtn');
+      const doLoginBtn = document.getElementById('doLoginBtn');
+      const loginUsername = document.getElementById('loginUsername');
+      const loginPassword = document.getElementById('loginPassword');
+      const loginError = document.getElementById('loginError');
+      const trashCan = document.getElementById('trashCan');
+      const bulletContainer = document.getElementById('bulletContainer');
+      const adminControls = document.getElementById('adminControls');
+      const loginStatus = document.getElementById('loginStatus');
+      const logoutBtn = document.getElementById('logoutBtn');
+      const deleteSelectedBtn = document.getElementById('deleteSelectedBtn');
+      const clearAllBtn = document.getElementById('clearAllBtn');
+
+      /****************************************************************************
+       * 2. 核心变量
+       ***************************************************************************/
+      let bulletContents = [];
+      let currentUser = sessionStorage.getItem('currentUser') ? JSON.parse(sessionStorage.getItem('currentUser')) : null;
+      let loopTimeout = null;
+      let selectedBullet = null;
+      const admins = [{ username: '1734883560', password: 'chenhaoyang1020' }];
+      
+      // Supabase配置（请确认这两个值与Supabase控制台一致）
+      const SUPABASE_URL = "https://xtzvlsrzipmtgfcokryk.supabase.co";
+      const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh0enZsc3J6aXBtdGdmY29rcnlrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4NTUyNzUsImV4cCI6MjA3ODQzMTI3NX0.JYu_c3bpselEpZWMKGOJ4K-_J8LO9daaBxFL6nbQCDs";
+      let supabase = null;
+
+      /****************************************************************************
+       * 3. 关键：Supabase连接与错误排查
+       ***************************************************************************/
+      async function initSupabase() {
+        // 1. 检查SDK是否加载
+        if (!window.supabase) {
+          showDbStatus('Supabase SDK加载失败，请检查网络', 'error');
+          return null;
+        }
+
+        try {
+          // 2. 正确初始化（小写supabase，无new）
+          const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+          
+          // 3. 测试连接（查询bullets表元数据）
+          const { error: testError } = await client.from('bullets').select('*', { count: 'exact', head: true });
+          
+          if (testError) {
+            // 详细错误分类
+            if (testError.code === 'PGRST116') {
+              showDbStatus('错误：表"bullets"不存在，请在Supabase创建', 'error');
+            } else if (testError.message.includes('CORS')) {
+              showDbStatus('错误：CORS配置问题，请在Supabase设置允许当前域名', 'error');
+            } else if (testError.code === '401') {
+              showDbStatus('错误：API密钥无效，请检查Supabase密钥', 'error');
+            } else if (testError.code === '404') {
+              showDbStatus('错误：项目URL无效，请检查Supabase项目地址', 'error');
+            } else {
+              showDbStatus(`连接失败：${testError.message}`, 'error');
+            }
+            return null;
+          }
+
+          // 4. 连接成功
+          showDbStatus('Supabase连接成功', 'success');
+          return client;
+        } catch (initError) {
+          showDbStatus(`初始化失败：${initError.message}`, 'error');
+          return null;
+        }
+      }
+
+      // 显示数据库状态
+      function showDbStatus(text, type) {
+        dbStatus.textContent = text;
+        dbStatus.className = type === 'error' ? 'status-error' : 'status-success';
+        dbStatus.classList.remove('hidden');
+        
+        // 5秒后隐藏成功提示，错误提示保留
+        if (type === 'success') {
+          setTimeout(() => dbStatus.classList.add('hidden'), 5000);
+        }
+      }
+
+      /****************************************************************************
+       * 4. 交互逻辑
+       ***************************************************************************/
+      // 点击纸张
+      paper.addEventListener('click', () => {
+        paper.classList.add('hidden');
+        inputContainer.classList.remove('hidden');
+        contentInput.focus();
+      });
+
+      // 取消输入
+      cancelBtn.addEventListener('click', () => {
+        inputContainer.classList.add('hidden');
+        paper.classList.remove('hidden');
+        contentInput.value = '';
+      });
+
+      // Enter快捷键
+      contentInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          confirmBtn.click();
+        }
+      });
+
+      // 登录相关
+      loginBtn.addEventListener('click', () => {
+        loginModal.classList.remove('hidden');
+        loginUsername.value = '';
+        loginPassword.value = '';
+        loginError.classList.add('hidden');
+      });
+
+      closeLoginBtn.addEventListener('click', () => {
+        loginModal.classList.add('hidden');
+      });
+
+      /****************************************************************************
+       * 5. 弹幕逻辑（允许重复）
+       ***************************************************************************/
+      // 加载弹幕
+      async function loadBullets() {
+        if (!supabase) return;
+        try {
+          const { data, error } = await supabase
+            .from('bullets')
+            .select('content')
+            .order('timestamp', { ascending: true });
+          
+          if (error) throw error;
+          if (data && data.length) {
+            bulletContents = data.map(item => item.content); // 保留重复
+          }
+        } catch (err) {
+          showDbStatus(`加载失败：${err.message}`, 'error');
+        }
+        startBulletLoop();
+      }
+
+      // 创建弹幕（允许重复）
+      function createBulletElement(content) {
+        const bullet = document.createElement('div');
+        const clickableClass = currentUser ? 'cursor-pointer pointer-events-auto' : 'pointer-events-none';
+        
+        bullet.className = `scroll-animation ${clickableClass}`;
+        bullet.style.color = getRandomColor();
+        bullet.style.fontSize = `${18 + Math.random() * 10}px`;
+        bullet.style.top = `${10 + Math.random() * 80}%`;
+        bullet.textContent = content;
+
+        const duration = Math.max(10, (window.innerWidth + content.length * 15) / 70);
+        bullet.style.animationDuration = `${duration}s`;
+
+        bulletContainer.appendChild(bullet);
+        setTimeout(() => bullet.remove(), duration * 1000);
+
+        bullet.addEventListener('click', () => {
+          if (currentUser) {
+            if (selectedBullet) {
+              selectedBullet.style.textDecoration = 'none';
+              selectedBullet.style.backgroundColor = 'transparent';
+            }
+            selectedBullet = bullet;
+            bullet.style.textDecoration = 'line-through';
+            bullet.style.backgroundColor = 'rgba(255,0,0,0.3)';
+          }
+        });
+      }
+
+      // 循环播放
+      function startBulletLoop() {
+        if (loopTimeout) clearTimeout(loopTimeout);
+        
+        if (bulletContents.length === 0) {
+          loopTimeout = setTimeout(startBulletLoop, 3000);
+          return;
+        }
+
+        bulletContents.forEach((content, index) => {
+          setTimeout(() => createBulletElement(content), index * 2000);
+        });
+
+        loopTimeout = setTimeout(startBulletLoop, bulletContents.length * 2000 + 5000);
+      }
+
+      // 随机颜色
+      function getRandomColor() {
+        const colors = ['#FFFFFF', '#FF3333', '#33FF33', '#3333FF', '#FFFF33', '#FF33FF', '#33FFFF'];
+        return colors[Math.floor(Math.random() * colors.length)];
+      }
+
+      /****************************************************************************
+       * 6. 发送弹幕（恢复动画）
+       ***************************************************************************/
+      confirmBtn.addEventListener('click', async () => {
+        const content = contentInput.value.trim();
+        if (!content) return;
+
+        // 立即显示
+        createBulletElement(content);
+        bulletContents.push(content);
+
+        // 同步到数据库
+        if (supabase) {
+          try {
+            const { error } = await supabase.from('bullets').insert({
+              content,
+              timestamp: new Date().getTime()
+            });
+            if (error) throw error;
+          } catch (err) {
+            showDbStatus(`同步失败：${err.message}`, 'error');
+          }
+        }
+
+        // 纸张动画
+        const oldClone = document.getElementById('paperClone');
+        if (oldClone) oldClone.remove();
+
+        const paperClone = paper.cloneNode(true);
+        paperClone.id = 'paperClone';
+        paperClone.querySelector('#paperText').textContent = content;
+        const rect = paper.getBoundingClientRect();
+        paperClone.style.left = `${rect.left + window.scrollX}px`;
+        paperClone.style.top = `${rect.top + window.scrollY}px`;
+        paperClone.style.width = `${rect.width}px`;
+        paperClone.classList.add('throw-animation');
+        paperClone.classList.remove('hover:scale-105');
+        document.body.appendChild(paperClone);
+
+        // 垃圾桶震动
+        trashCan.classList.add('trash-animation');
+        setTimeout(() => trashCan.classList.remove('trash-animation'), 500);
+
+        // 重置
+        setTimeout(() => {
+          paperClone.remove();
+          inputContainer.classList.add('hidden');
+          paper.classList.remove('hidden');
+          contentInput.value = '';
+        }, 800);
+      });
+
+      /****************************************************************************
+       * 7. 管理员功能
+       ***************************************************************************/
+      doLoginBtn.addEventListener('click', () => {
+        const user = loginUsername.value.trim();
+        const pwd = loginPassword.value.trim();
+        const admin = admins.find(a => a.username === user && a.password === pwd);
+        
+        if (admin) {
+          currentUser = { username: user };
+          sessionStorage.setItem('currentUser', JSON.stringify(currentUser));
+          loginModal.classList.add('hidden');
+          adminControls.classList.remove('hidden');
+          loginStatus.textContent = `管理员: ${user}`;
+          loginBtn.classList.add('hidden');
+        } else {
+          loginError.classList.remove('hidden');
+        }
+      });
+
+      logoutBtn.addEventListener('click', () => {
+        currentUser = null;
+        sessionStorage.removeItem('currentUser');
+        adminControls.classList.add('hidden');
+        loginBtn.classList.remove('hidden');
+        selectedBullet = null;
+      });
+
+      deleteSelectedBtn.addEventListener('click', async () => {
+        if (!selectedBullet) return alert('请先点击要删除的弹幕');
+        
+        const content = selectedBullet.textContent;
+        if (confirm(`删除：${content}？`)) {
+          bulletContents = bulletContents.filter(item => item !== content);
+          selectedBullet.remove();
+          selectedBullet = null;
+          
+          if (supabase) {
+            try {
+              const { error } = await supabase.from('bullets').delete().eq('content', content);
+              if (error) throw error;
+            } catch (err) {
+              showDbStatus(`删除失败：${err.message}`, 'error');
+            }
+          }
+        }
+      });
+
+      clearAllBtn.addEventListener('click', async () => {
+        if (confirm('清空所有弹幕？')) {
+          bulletContents = [];
+          document.querySelectorAll('.scroll-animation').forEach(bullet => bullet.remove());
+          
+          if (supabase) {
+            try {
+              const { error } = await supabase.from('bullets').delete();
+              if (error) throw error;
+            } catch (err) {
+              showDbStatus(`清空失败：${err.message}`, 'error');
+            }
+          }
+        }
+      });
+
+      /****************************************************************************
+       * 8. 初始化（先连接数据库）
+       ***************************************************************************/
+      (async () => {
+        // 先初始化Supabase
+        supabase = await initSupabase();
+        // 加载弹幕
+        if (supabase) await loadBullets();
+        // 启动循环
+        startBulletLoop();
+        
+        // 恢复登录状态
+        if (currentUser) {
+          adminControls.classList.remove('hidden');
+          loginStatus.textContent = `管理员: ${currentUser.username}`;
+          loginBtn.classList.add('hidden');
+        }
+      })();
+    });
+  </script>
+</body>
+</html>
